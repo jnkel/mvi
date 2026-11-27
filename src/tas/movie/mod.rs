@@ -5,7 +5,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     core::{self, Core},
-    tas::edit::{Pattern, PatternBuf},
+    tas::{
+        Frame,
+        edit::{Pattern, PatternBuf},
+    },
 };
 
 use super::{
@@ -209,36 +212,35 @@ impl Movie {
             .context("Failed to save movie file")
     }
 
-    pub fn frame(&self, idx: u32) -> &[u8] {
+    pub fn frame(&self, idx: Frame) -> &[u8] {
         if idx < self.len() {
             let size = self.frame_size();
-            &self.data[idx as usize * size..][..size]
+            &self.data[idx.0 as usize * size..][..size]
         } else {
             // If the frame is past the end of the movie, return a blank frame.
             self.default_frame()
         }
     }
 
-    pub fn frames(&self, range: std::range::Range<u32>) -> &[u8] {
-        let idx = self.frame_size() * range.start as usize;
-        let size = self.frame_size() * (range.end as usize - range.start as usize);
+    pub fn frames(&self, range: std::range::Range<Frame>) -> &[u8] {
+        let idx = self.frame_size() * range.start.0 as usize;
+        let size = self.frame_size() * (range.end.0 as usize - range.start.0 as usize);
         &self.data[idx..][..size]
     }
 
-    pub(super) fn frame_mut(&mut self, idx: u32) -> &mut [u8] {
+    pub(super) fn frame_mut(&mut self, idx: Frame) -> &mut [u8] {
         self.greenzone.invalidate(idx);
         self.ensure_length(idx + 1);
         let size = self.frame_size();
-        &mut self.data[idx as usize * size..][..size]
+        &mut self.data[idx.0 as usize * size..][..size]
     }
 
     /// Ensures the movie is at least 'len' frames long, inserting blank frames if needed.
-    pub fn ensure_length(&mut self, len: u32) {
+    pub fn ensure_length(&mut self, len: Frame) {
         if len > self.len() {
             let frames_to_insert = len - self.len();
             self.data.extend(
-                std::iter::repeat_n(&self.default_pattern.data, frames_to_insert as usize)
-                    .flatten(),
+                std::iter::repeat_n(&self.default_pattern.data, frames_to_insert.into()).flatten(),
             )
         }
     }
@@ -262,8 +264,8 @@ impl Movie {
         self.default_frame().len()
     }
 
-    pub fn len(&self) -> u32 {
-        (self.data.len() / self.frame_size()) as u32
+    pub fn len(&self) -> Frame {
+        Frame((self.data.len() / self.frame_size()) as u32)
     }
 
     pub fn input_ports(&self) -> &[input::InputPort] {

@@ -1,6 +1,6 @@
 use super::*;
 
-use crate::ui::piano_roll;
+use crate::{tas::Frame, ui::piano_roll};
 
 impl Keybinds {
     /// Applies the given keybind configuration, populating any missing entries with their default
@@ -151,7 +151,7 @@ impl Keybinds {
                     return;
                 };
 
-                ctx.tas.select_next(1);
+                ctx.tas.select_next(Frame(1));
                 let (Mode::Insert { pattern, action } | Mode::Replace { pattern, action }) =
                     &mut ctx.keybinds.mode
                 else {
@@ -172,7 +172,7 @@ impl Keybinds {
                     return;
                 };
 
-                ctx.tas.select_next(1);
+                ctx.tas.select_next(Frame(1));
                 let (Mode::Insert { pattern, action } | Mode::Replace { pattern, action }) =
                     &mut ctx.keybinds.mode
                 else {
@@ -194,7 +194,7 @@ impl Keybinds {
             |ctx, _| {
                 ctx.tas.set_run_mode(tas::RunMode::Paused);
                 if let tas::RunMode::Paused = ctx.tas.run_mode() {
-                    ctx.tas.select_prev(1);
+                    ctx.tas.select_prev(Frame(1));
                     match &mut ctx.keybinds.mode {
                         Mode::Insert { pattern, action } | Mode::Replace { pattern, action } => {
                             if pattern.offset == 0 {
@@ -224,7 +224,7 @@ impl Keybinds {
                 vec![(Key::Named(NamedKey::ArrowDown), ModifiersState::empty())],
             ],
             |ctx, count| {
-                ctx.tas.select_next(count.max(1));
+                ctx.tas.select_next(Frame(count.max(1)));
             },
         );
         register_multiple(
@@ -235,7 +235,7 @@ impl Keybinds {
                 vec![(Key::Named(NamedKey::ArrowUp), ModifiersState::empty())],
             ],
             |ctx, count| {
-                ctx.tas.select_prev(count.max(1));
+                ctx.tas.select_prev(Frame(count.max(1)));
             },
         );
         register_multiple(
@@ -246,7 +246,7 @@ impl Keybinds {
                 vec![(c('f'), ModifiersState::CONTROL)],
             ],
             |ctx, _| {
-                ctx.tas.select_next(ctx.piano_roll.screen_size());
+                ctx.tas.select_next(Frame(ctx.piano_roll.screen_size()));
             },
         );
         register_multiple(
@@ -257,7 +257,7 @@ impl Keybinds {
                 vec![(c('b'), ModifiersState::CONTROL)],
             ],
             |ctx, _| {
-                ctx.tas.select_prev(ctx.piano_roll.screen_size());
+                ctx.tas.select_prev(Frame(ctx.piano_roll.screen_size()));
             },
         );
         register(
@@ -265,7 +265,7 @@ impl Keybinds {
             "Half-page down",
             vec![(c('d'), ModifiersState::CONTROL)],
             |ctx, _| {
-                ctx.tas.select_next(ctx.piano_roll.screen_size() / 2);
+                ctx.tas.select_next(Frame(ctx.piano_roll.screen_size() / 2));
             },
         );
         register(
@@ -273,7 +273,7 @@ impl Keybinds {
             "Half-page up",
             vec![(c('u'), ModifiersState::CONTROL)],
             |ctx, _| {
-                ctx.tas.select_prev(ctx.piano_roll.screen_size() / 2);
+                ctx.tas.select_prev(Frame(ctx.piano_roll.screen_size() / 2));
             },
         );
         register(&normal, "Scroll top", s("zt"), |ctx, _| {

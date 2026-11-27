@@ -1,11 +1,11 @@
 use imgui::{ListClipper, Ui};
 
-use crate::tas::{Tas, edit::ActionHandle, input::InputPort};
+use crate::tas::{Frame, Tas, edit::ActionHandle, input::InputPort};
 
 use super::keybinds;
 
 pub struct PianoRoll {
-    last_selection: u32,
+    last_selection: Frame,
     screen_size: u32,
 
     scroll_lock: ScrollLock,
@@ -26,8 +26,8 @@ pub enum DragMode {
     Selection,
     Input {
         index: u32,
-        start: u32,
-        end: u32,
+        start: Frame,
+        end: Frame,
         autofire: bool,
         action: ActionHandle,
     },
@@ -58,7 +58,7 @@ impl PianoRoll {
 
     pub fn new() -> PianoRoll {
         PianoRoll {
-            last_selection: 0,
+            last_selection: Frame(0),
             screen_size: 30,
             scroll_lock: ScrollLock::Center,
             pending_scroll_lock: None,
@@ -102,7 +102,7 @@ impl PianoRoll {
                                 self.pending_scroll_lock.take().unwrap_or(self.scroll_lock);
                             ui.set_scroll_from_pos_y_with_ratio(
                                 ui.cursor_start_pos()[1]
-                                    + (tas.selected_frame() as f64
+                                    + (tas.selected_frame().0 as f64
                                         * ui.text_line_height_with_spacing() as f64)
                                         as f32,
                                 self.scroll_lock.ratio(),
@@ -124,13 +124,13 @@ impl PianoRoll {
                             InputPort::Joypad(j) => j.buttons(),
                         };
                         let number_column_width =
-                            rows.max(1000).saturating_sub(1).ilog10() as usize + 1;
+                            rows.0.max(1000).saturating_sub(1).ilog10() as usize + 1;
 
                         self.screen_size =
                             (ui.window_size()[1] / ui.text_line_height_with_spacing()) as u32;
 
                         for row in clipper.iter() {
-                            let row = row as u32;
+                            let row = Frame(row as _);
 
                             let frame_rect = [
                                 [ui.window_pos()[0], ui.cursor_screen_pos()[1]],
@@ -300,7 +300,7 @@ impl PianoRoll {
                                                 max = row;
                                             }
 
-                                            itertools::Either::Left(min..max)
+                                            itertools::Either::Left(min.0..max.0)
                                         } else {
                                             if contracting {
                                                 max = *end + 1;
@@ -314,9 +314,10 @@ impl PianoRoll {
                                             }
                                             // Iterate in order away from the selection so that the
                                             // undo logic doesn't see non-adjacent edits.
-                                            itertools::Either::Right((min..max).rev())
+                                            itertools::Either::Right((min.0..max.0).rev())
                                         };
                                         for i in iter {
+                                            let i = Frame(i);
                                             if i == *start {
                                                 continue;
                                             }
@@ -341,7 +342,8 @@ impl PianoRoll {
 
                                     if *autofire != autofire_pressed {
                                         *autofire = autofire_pressed;
-                                        for i in (*start).min(*end)..=(*start).max(*end) {
+                                        for i in (start.0).min(end.0)..=(start.0).max(end.0) {
+                                            let i = Frame(i);
                                             if i.abs_diff(*start) % 2 != 0 {
                                                 let mut frame = tas.frame(i).to_owned();
                                                 let value = input_port.read(

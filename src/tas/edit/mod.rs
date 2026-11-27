@@ -6,7 +6,7 @@ use std::{
 
 pub use pattern::*;
 
-use crate::tas::Tas;
+use crate::tas::{Frame, Tas};
 
 /// An edit to the TAS.
 ///
@@ -19,7 +19,7 @@ use crate::tas::Tas;
 #[derive(Debug)]
 pub struct Action {
     /// The location of the edit.
-    pub cursor: u32,
+    pub cursor: Frame,
 
     /// What the edit is.
     pub kind: ActionKind,
@@ -63,7 +63,7 @@ impl Action {
 
     pub(super) fn undo(&self, tas: &mut Tas) {
         tas.invalidate(self.cursor);
-        let start = self.cursor as usize * tas.movie.frame_size();
+        let start = self.cursor.0 as usize * tas.movie.frame_size();
         match &self.kind {
             ActionKind::Insert(frames) => {
                 let end = start + frames.len();
@@ -79,12 +79,12 @@ impl Action {
                 tas.movie.data[start..start + previous.len()].copy_from_slice(previous);
             }
         }
-        tas.select(self.cursor.min(tas.movie.len().saturating_sub(1)));
+        tas.select(self.cursor.min(tas.movie.len().saturating_sub(Frame(1))));
     }
 
     pub(super) fn redo(&self, tas: &mut Tas) {
         tas.invalidate(self.cursor);
-        let start = self.cursor as usize * tas.movie.frame_size();
+        let start = self.cursor.0 as usize * tas.movie.frame_size();
         match &self.kind {
             ActionKind::Insert(frames) => {
                 tas.movie.data.splice(start..start, frames.iter().cloned());
@@ -100,7 +100,7 @@ impl Action {
                 );
             }
         }
-        tas.select(self.cursor.min(tas.movie.len().saturating_sub(1)));
+        tas.select(self.cursor.min(tas.movie.len().saturating_sub(Frame(1))));
     }
 }
 
@@ -117,7 +117,7 @@ impl Clone for Action {
 
 impl ActionHandle {
     /// Inserts frames before the specified index.
-    pub fn insert(&mut self, tas: &mut Tas, idx: u32, buf: &[u8]) {
+    pub fn insert(&mut self, tas: &mut Tas, idx: Frame, buf: &[u8]) {
         let size = tas.movie.frame_size();
         assert_eq!(buf.len() % size, 0);
 
@@ -134,7 +134,7 @@ impl ActionHandle {
         }
 
         tas.invalidate(idx);
-        let insert_idx = idx as usize * size;
+        let insert_idx = idx.0 as usize * size;
         tas.movie.ensure_length(idx);
         tas.movie
             .data
@@ -143,7 +143,7 @@ impl ActionHandle {
 
     /// Inserts a number of blank frames before the specified index.
     #[allow(unused)]
-    pub fn insert_blank(&mut self, tas: &mut Tas, idx: u32, len: usize) {
+    pub fn insert_blank(&mut self, tas: &mut Tas, idx: Frame, len: usize) {
         self.insert(
             tas,
             idx,
@@ -151,31 +151,31 @@ impl ActionHandle {
         );
     }
 
-    pub fn delete(&mut self, tas: &mut Tas, frames: impl std::ops::RangeBounds<u32>) {
+    pub fn delete(&mut self, tas: &mut Tas, frames: impl std::ops::RangeBounds<Frame>) {
         let size = tas.movie().frame_size();
         let range = (
             match frames.start_bound() {
                 std::ops::Bound::Unbounded => std::ops::Bound::Unbounded,
                 std::ops::Bound::Included(frame) => {
-                    std::ops::Bound::Included(*frame as usize * size)
+                    std::ops::Bound::Included(frame.0 as usize * size)
                 }
                 std::ops::Bound::Excluded(frame) => {
-                    std::ops::Bound::Excluded(*frame as usize * size + (size - 1))
+                    std::ops::Bound::Excluded(frame.0 as usize * size + (size - 1))
                 }
             },
             match frames.end_bound() {
                 std::ops::Bound::Unbounded => std::ops::Bound::Unbounded,
                 std::ops::Bound::Included(frame) => {
-                    std::ops::Bound::Included(*frame as usize * size + (size - 1))
+                    std::ops::Bound::Included(frame.0 as usize * size + (size - 1))
                 }
                 std::ops::Bound::Excluded(frame) => {
-                    std::ops::Bound::Excluded(*frame as usize * size)
+                    std::ops::Bound::Excluded(frame.0 as usize * size)
                 }
             },
         );
         let start = match frames.start_bound() {
-            std::ops::Bound::Unbounded => 0,
-            std::ops::Bound::Excluded(frame) => frame + 1,
+            std::ops::Bound::Unbounded => Frame(0),
+            std::ops::Bound::Excluded(frame) => *frame + Frame(1),
             std::ops::Bound::Included(frame) => *frame,
         };
 
@@ -203,7 +203,7 @@ impl ActionHandle {
         tas.invalidate(start);
     }
 
-    pub fn replace_frame(&mut self, tas: &mut Tas, idx: u32, new: &[u8]) {
+    pub fn replace_frame(&mut self, tas: &mut Tas, idx: Frame, new: &[u8]) {
         let size = tas.movie.frame_size();
         assert_eq!(new.len(), size);
         let mut data = tas.frame(idx).to_owned();
@@ -214,14 +214,14 @@ impl ActionHandle {
             kind: ActionKind::Apply { pattern, previous },
             ..
         }) = action
-            && (cursor.saturating_sub(1)..=(*cursor + pattern.len() as u32)).contains(&idx)
+            && (cursor.saturating_sub(Frame(1))..=(*cursor + pattern.len() as u32)).contains(&idx)
         {
             let len = pattern.len();
             let buf = Rc::make_mut(&mut pattern.buf);
             assert_eq!(pattern.offset, 0);
             assert!(buf.autofire.is_none() && buf.autohold.is_none() && buf.mask.is_none());
 
-            if *cursor != 0 && idx == (*cursor - 1) {
+            if *cursor != Frame(0) && idx == (*cursor - 1) {
                 // Prepend the new frame to the existing action.
                 *cursor = idx;
                 buf.data = new
@@ -237,7 +237,7 @@ impl ActionHandle {
                 buf.data.extend_from_slice(new);
             } else {
                 // Replace the existing frame in the existing action.
-                let offset = (idx - *cursor) as usize * size;
+                let offset = (idx - *cursor).0 as usize * size;
                 buf.data
                     .splice(offset..(offset + size), new.iter().copied());
             }
@@ -248,7 +248,7 @@ impl ActionHandle {
         }) = action
             && (*cursor..*cursor + (buf.len() / size) as u32).contains(&idx)
         {
-            let offset = (idx - *cursor) as usize * size;
+            let offset = (idx - *cursor).0 as usize * size;
             buf[offset..][..size].copy_from_slice(new);
         } else {
             self.push(
@@ -279,7 +279,7 @@ impl ActionHandle {
             .filter(|a| Some(a.id) == self.id)
     }
 
-    fn push(&mut self, tas: &mut Tas, cursor: u32, action: ActionKind) {
+    fn push(&mut self, tas: &mut Tas, cursor: Frame, action: ActionKind) {
         tas.push_undo(Action {
             cursor,
             kind: action,

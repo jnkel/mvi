@@ -9,7 +9,10 @@ use std::{
 use smallvec::SmallVec;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
-use crate::tas::{self, Tas, edit::ActionHandle, edit::Pattern};
+use crate::tas::{
+    self, Frame, Tas,
+    edit::{ActionHandle, Pattern},
+};
 
 use super::piano_roll::PianoRoll;
 
@@ -415,11 +418,11 @@ impl Keybinds {
         } else {
             // If the movie only has one blank frame, overwrite it insead of inserting
             let mut action = tas.start_repeatable();
-            if tas.movie().len() > 1 || tas.frame(0) != tas.movie().default_frame() {
+            if tas.movie().len().0 > 1 || tas.frame(Frame(0)) != tas.movie().default_frame() {
                 let mut frame = tas.movie().default_frame().to_owned();
                 pattern.apply(tas.movie().input_ports(), &mut frame);
                 if is_append {
-                    tas.select_next(1);
+                    tas.select_next(Frame(1));
                 }
                 action.insert(tas, tas.selected_frame(), &frame);
             }

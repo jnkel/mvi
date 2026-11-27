@@ -11,6 +11,12 @@ mod greenzone;
 pub mod input;
 pub mod movie;
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct Frame(pub FrameType);
+pub type FrameType = u32;
+
+mod frame;
+
 pub struct Tas {
     core: Core,
 
@@ -19,15 +25,15 @@ pub struct Tas {
     /// Normally, this will lag behind next_emulator_frame by 1. However, next_emulator_frame may
     /// have a lower value if the emulator is currently behind, e.g. to needing to catch up after
     /// loading a state from the greenzone.
-    playback_cursor: u32,
+    playback_cursor: Frame,
     /// The next frame the emulator will render.
-    next_emulator_frame: u32,
+    next_emulator_frame: Frame,
     run_mode: RunMode,
     last_host_frame: Instant,
     core_frame_fraction: f32,
 
     // Editor state
-    selected_frame: u32,
+    selected_frame: Frame,
     selection_locked: bool,
 
     movie: Movie,
@@ -38,7 +44,7 @@ pub struct Tas {
 
     /// The earliest frame that was recorded and then invalidated.
     /// If we record over this frame, that's a rerecord.
-    earliest_invalidated_frame: Option<u32>,
+    earliest_invalidated_frame: Option<Frame>,
 
     /// Whether the trace debugger is enabled.
     trace_enabled: bool,
@@ -49,7 +55,7 @@ pub struct Tas {
 #[derive(Debug, Default)]
 pub enum RunMode {
     Running {
-        stop_at: Option<u32>,
+        stop_at: Option<Frame>,
         record_mode: RecordMode,
     },
     #[default]
@@ -84,13 +90,13 @@ impl Tas {
             core.rom_sha256,
         );
         Tas {
-            playback_cursor: 0,
-            next_emulator_frame: 0,
+            playback_cursor: Frame(0),
+            next_emulator_frame: Frame(0),
             run_mode: RunMode::Paused,
             last_host_frame: Instant::now(),
             core_frame_fraction: 0.,
 
-            selected_frame: 0,
+            selected_frame: Frame(0),
             selection_locked: true,
 
             undo_history: Vec::new(),
@@ -121,13 +127,13 @@ impl Tas {
         )?;
 
         Ok(Tas {
-            playback_cursor: 0,
-            next_emulator_frame: 0,
+            playback_cursor: Frame(0),
+            next_emulator_frame: Frame(0),
             run_mode: RunMode::Paused,
             last_host_frame: Instant::now(),
             core_frame_fraction: 0.,
 
-            selected_frame: 0,
+            selected_frame: Frame(0),
             selection_locked: true,
             undo_history: Vec::new(),
             undo_index: 0,
@@ -141,11 +147,11 @@ impl Tas {
         })
     }
 
-    pub fn selected_frame(&self) -> u32 {
+    pub fn selected_frame(&self) -> Frame {
         self.selected_frame
     }
 
-    pub fn playback_frame(&self) -> u32 {
+    pub fn playback_frame(&self) -> Frame {
         self.playback_cursor
     }
 
@@ -339,7 +345,7 @@ impl Tas {
     /// Invalidates the greenzone after the specified index.
     /// In other words: the savestate at the beginning of this frame is valid, but this frame's
     /// input may have changed.
-    pub fn invalidate(&mut self, after: u32) {
+    pub fn invalidate(&mut self, after: Frame) {
         let invalidated = self.movie.greenzone.invalidate(after);
         if invalidated
             && (self.earliest_invalidated_frame.is_none()
@@ -355,15 +361,15 @@ impl Tas {
         }
     }
 
-    pub fn frame(&self, idx: u32) -> &[u8] {
+    pub fn frame(&self, idx: Frame) -> &[u8] {
         self.movie.frame(idx)
     }
 
-    pub fn frames(&self, range: std::range::Range<u32>) -> &[u8] {
+    pub fn frames(&self, range: std::range::Range<Frame>) -> &[u8] {
         self.movie.frames(range)
     }
 
-    pub fn ensure_length(&mut self, len: u32) {
+    pub fn ensure_length(&mut self, len: Frame) {
         self.movie.ensure_length(len);
     }
 
@@ -375,7 +381,7 @@ impl Tas {
         ActionHandle::new(false)
     }
 
-    pub fn seek_to(&mut self, frame: u32) {
+    pub fn seek_to(&mut self, frame: Frame) {
         if self.playback_cursor != frame {
             self.playback_cursor = frame;
             let (f, state) = self.movie.greenzone.restore(frame);
@@ -384,7 +390,7 @@ impl Tas {
         }
     }
 
-    pub fn select(&mut self, frame: u32) {
+    pub fn select(&mut self, frame: Frame) {
         if frame < self.selected_frame {
             self.select_prev(self.selected_frame - frame);
         } else if frame > self.selected_frame {
@@ -392,7 +398,7 @@ impl Tas {
         }
     }
 
-    pub fn select_next(&mut self, n: u32) {
+    pub fn select_next(&mut self, n: Frame) {
         let n = n.min(self.movie.len().saturating_sub(self.selected_frame() + 1));
         self.selected_frame += n;
         if self.selection_locked {
@@ -400,7 +406,7 @@ impl Tas {
         }
         self.run_mode = RunMode::Paused;
     }
-    pub fn select_prev(&mut self, n: u32) {
+    pub fn select_prev(&mut self, n: Frame) {
         let n = n.min(self.selected_frame);
         self.selected_frame -= n;
         if self.selection_locked {

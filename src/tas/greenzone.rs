@@ -63,7 +63,10 @@ use std::{
     sync::{Arc, Mutex, mpsc},
 };
 
-use crate::core::{DeltaSavestate, Savestate, SavestateRef};
+use crate::{
+    core::{DeltaSavestate, Savestate, SavestateRef},
+    tas::{Frame, FrameType},
+};
 
 /// The greenzone is responsible for automatic management of savestates.
 /// This structure is the emulator-side handle to the greenzone.
@@ -94,9 +97,9 @@ enum Notification {
 /// emulation thread and the greenzone thread.
 struct GreenzoneImpl {
     /// All full savestates stored in the greenzone, indexed by frame number.
-    full_states: BTreeMap<u32, Savestate>,
+    full_states: BTreeMap<Frame, Savestate>,
     /// All delta savestates stored in the greenzone, indexed by frame number.
-    delta_states: BTreeMap<u32, DeltaSavestate>,
+    delta_states: BTreeMap<Frame, DeltaSavestate>,
 
     /// The total amount of memory occupied by full savestates.
     full_memory_used: usize,
@@ -115,16 +118,16 @@ struct GreenzoneImpl {
 #[derive(Debug)]
 enum Operation {
     /// Insert a full savestate.
-    Save(u32, Savestate),
+    Save(Frame, Savestate),
 
     /// Delta-compress a full savestate.
-    DeltaCompress { frame: u32, parent: u32 },
+    DeltaCompress { frame: Frame, parent: Frame },
 
     /// Recompress a delta savestate with a new parent.
-    Reparent { frame: u32, new_parent: u32 },
+    Reparent { frame: Frame, new_parent: Frame },
 
     /// Invalidate all states after a point in time.
-    Invalidate { after: u32 },
+    Invalidate { after: Frame },
 
     /// No operation. A placeholder for operations in the queue that have been made redundant.
     Nop,
@@ -179,7 +182,7 @@ impl Greenzone {
         let g = Arc::new(Mutex::new(GreenzoneImpl {
             full_memory_used: frame_0.size(),
             delta_memory_used: 0,
-            full_states: [(0, frame_0)].into_iter().collect(),
+            full_states: [(Frame(0), frame_0)].into_iter().collect(),
             delta_states: BTreeMap::new(),
             pending: VecDeque::new(),
             gc_in_progress: false,
@@ -198,7 +201,7 @@ impl Greenzone {
 
     /// Invalidates all states after the given frame.
     /// Returns true if any states were actually discarded by this operation.
-    pub fn invalidate(&mut self, after: u32) -> bool {
+    pub fn invalidate(&mut self, after: Frame) -> bool {
         // Check to see if this operation will discard any states.
         let g = self.g.lock().unwrap();
 
@@ -232,12 +235,12 @@ impl Greenzone {
     }
 
     /// Inserts a frame in the greenzone
-    pub fn save(&mut self, frame: u32, state: Savestate) {
+    pub fn save(&mut self, frame: Frame, state: Savestate) {
         self.push(Operation::Save(frame, state))
     }
 
     /// Returns true if the greenzone contains a state on the given frame.
-    pub fn contains(&self, frame: u32) -> bool {
+    pub fn contains(&self, frame: Frame) -> bool {
         let g = self.g.lock().unwrap();
         // Check the btrees first.
         let mut valid = g.full_states.contains_key(&frame) || g.delta_states.contains_key(&frame);
@@ -263,13 +266,13 @@ impl Greenzone {
     }
 
     /// Return the most recent state at or before the given frame.
-    pub fn restore(&self, frame: u32) -> (u32, SavestateRef) {
+    pub fn restore(&self, frame: Frame) -> (Frame, SavestateRef) {
         let g = self.g.lock().unwrap();
 
         // Search for the most recent full state in the btree.
         let mut full = g
             .full_states
-            .range(0..=frame)
+            .range(..=frame)
             .next_back()
             .expect("should always have a power-on state");
 
@@ -277,12 +280,12 @@ impl Greenzone {
         let mut delta = g.delta_states.range(*full.0..=frame).next_back();
 
         // Scan pending operations to find a better savestate, if any.
-        let mut latest_pending: Option<(u32, &Savestate)> = None;
+        let mut latest_pending: Option<(Frame, &Savestate)> = None;
 
         for operation in &g.pending {
             match operation {
                 Operation::Save(f, s) => {
-                    if *f <= frame && *f >= latest_pending.map(|l| l.0).unwrap_or(0) {
+                    if *f <= frame && *f >= latest_pending.map(|l| l.0).unwrap_or(Frame(0)) {
                         latest_pending = Some((*f, s))
                     }
                 }
@@ -301,7 +304,7 @@ impl Greenzone {
                         // Our full savestate has been invalidated. Find a new one.
                         full = g
                             .full_states
-                            .range(0..=*after)
+                            .range(..=*after)
                             .next_back()
                             .expect("should always have a power-on state");
                     }
@@ -336,7 +339,7 @@ impl Greenzone {
     /// so that total memory usage is below 3/4 * memory_threshold.
     /// The cursor frame is used to help determine priority: frames nearer to this point are less
     /// likely to be pruned.
-    pub fn gc(&mut self, cursor_frame: u32) {
+    pub fn gc(&mut self, cursor_frame: Frame) {
         let mut lock = self.g.lock().unwrap();
         let mut g = &mut *lock;
 
@@ -348,7 +351,7 @@ impl Greenzone {
         let priority = |frame| {
             cursor_frame
                 .abs_diff(frame)
-                .checked_shr(frame.trailing_zeros())
+                .checked_shr(frame.0.trailing_zeros())
                 .unwrap_or(0)
         };
 
@@ -409,16 +412,16 @@ impl Greenzone {
                 .keys()
                 .copied()
                 .filter(|frame| {
-                    *frame != 0 && full_histogram[log_priority(*frame)] >= full_threshold
+                    frame.0 != 0 && full_histogram[log_priority(*frame)] >= full_threshold
                 })
                 .collect::<Vec<_>>();
 
             for frame in frames_to_downgrade {
                 let (parent_frame, _) = g
                     .full_states
-                    .range(0..frame)
+                    .range(..frame)
                     .rfind(|&(&frame, _)| {
-                        frame == 0 || full_histogram[log_priority(frame)] < full_threshold
+                        frame.0 == 0 || full_histogram[log_priority(frame)] < full_threshold
                     })
                     .expect(
                         "will always have a parent because frame 0 is guaranteed to be present",
@@ -428,7 +431,7 @@ impl Greenzone {
                 // We need to reparent any delta states who were depending on this state.
                 for (delta_frame, _) in g
                     .delta_states
-                    .range_mut(frame..next_frame.unwrap_or(u32::MAX))
+                    .range_mut(frame..next_frame.unwrap_or(Frame(FrameType::MAX)))
                 {
                     g.pending.push_back(Operation::Reparent {
                         frame: *delta_frame,
@@ -539,7 +542,7 @@ impl Greenzone {
                     let next_frame = g.full_states.range(frame + 1..).next().map(|(k, _v)| *k);
                     for (f, _) in g
                         .delta_states
-                        .range_mut(frame..next_frame.unwrap_or(u32::MAX))
+                        .range_mut(frame..next_frame.unwrap_or(Frame(FrameType::MAX)))
                     {
                         /*
                         g.delta_memory_used -= delta.size();
