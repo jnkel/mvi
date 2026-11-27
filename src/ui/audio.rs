@@ -7,7 +7,7 @@ use std::{
 };
 
 use anyhow::Context;
-use cpal::traits::{DeviceTrait, HostTrait};
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use rubato::{Resampler, audioadapter_buffers::direct::InterleavedSlice};
 
 use crate::core;
@@ -76,6 +76,8 @@ impl AudioWriter {
             |e| println!("Audio playback error: {e:?}"),
             None,
         )?;
+
+        stream.play()?;
 
         // Create a resampler to convert from the guest sample rate to the host sample rate.
         let resampler = rubato::Async::new_sinc(
