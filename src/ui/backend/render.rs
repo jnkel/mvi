@@ -11,6 +11,7 @@ use zerocopy::IntoBytes;
 
 /// The renderer structure.
 pub struct Renderer {
+    instance: wgpu::Instance,
     device: wgpu::Device,
 
     surface_config: wgpu::SurfaceConfiguration,
@@ -42,8 +43,9 @@ pub struct Renderer {
 
 #[derive(Debug)]
 pub struct Target {
+    window: Arc<winit::window::Window>,
     /// The surface to render to.
-    surface: wgpu::Surface<'static>,
+    surface: Option<wgpu::Surface<'static>>,
     /// True if the surface is properly configured.
     valid: bool,
 }
@@ -56,6 +58,23 @@ pub struct Texture {
 pub struct Frame<'a> {
     pub renderer: &'a mut Renderer,
     pub inflight: Option<wgpu::SubmissionIndex>,
+}
+
+struct BufferWriter(wgpu::BufferViewMut);
+impl encase::internal::BufferMut for BufferWriter {
+    fn capacity(&self) -> usize {
+        self.0.len()
+    }
+
+    fn write<const N: usize>(&mut self, offset: usize, val: &[u8; N]) {
+        self.write_slice(offset, val);
+    }
+
+    fn write_slice(&mut self, offset: usize, val: &[u8]) {
+        self.0
+            .slice(offset..(offset + val.len()))
+            .copy_from_slice(val);
+    }
 }
 
 mod shaders {
@@ -150,14 +169,7 @@ impl Renderer {
         &mut self,
         target: &mut Target,
         draw_data: &DrawData,
-    ) -> Result<wgpu::SubmissionIndex> {
-        target.configure(
-            &self.device,
-            &self.surface_config,
-            (draw_data.display_size[0] * draw_data.framebuffer_scale[0]) as u32,
-            (draw_data.display_size[1] * draw_data.framebuffer_scale[1]) as u32,
-        );
-
+    ) -> Result<Option<wgpu::SubmissionIndex>> {
         // Determine the needed vertex and index buffer sizes
         let vertex_buffer_size = (draw_data
             .draw_lists()
@@ -200,7 +212,28 @@ impl Renderer {
                 }))
         };
 
-        let framebuffer = target.surface.get_current_texture()?;
+        let framebuffer = loop {
+            target.configure(
+                &self.device,
+                &self.instance,
+                &self.surface_config,
+                (draw_data.display_size[0] * draw_data.framebuffer_scale[0]) as u32,
+                (draw_data.display_size[1] * draw_data.framebuffer_scale[1]) as u32,
+            )?;
+
+            match target.surface.as_mut().unwrap().get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(surface_texture) => break surface_texture,
+                wgpu::CurrentSurfaceTexture::Suboptimal(_)
+                | wgpu::CurrentSurfaceTexture::Outdated => {
+                    target.invalidate();
+                    continue;
+                }
+                wgpu::CurrentSurfaceTexture::Timeout => return Ok(None),
+                wgpu::CurrentSurfaceTexture::Occluded => return Ok(None),
+                wgpu::CurrentSurfaceTexture::Lost => todo!(),
+                wgpu::CurrentSurfaceTexture::Validation => todo!(),
+            }
+        };
 
         // Start a command encoder.
         let mut command_encoder = self.device.create_command_encoder(&Default::default());
@@ -213,7 +246,7 @@ impl Renderer {
                 NonZeroU64::new(vertex_buffer_size as u64).unwrap(),
             );
             let mut vertex_slice = vertex_buffer.slice(..);
-            let mut vertex_dst = &mut *vertex_staging_buffer;
+            let mut vertex_dst = vertex_staging_buffer.slice(..);
 
             let mut index_staging_buffer = self.staging_belt.write_buffer(
                 &mut command_encoder,
@@ -222,7 +255,7 @@ impl Renderer {
                 NonZeroU64::new(index_buffer_size as u64).unwrap(),
             );
             let mut index_slice = index_buffer.slice(..);
-            let mut index_dst = &mut *index_staging_buffer;
+            let mut index_dst = index_staging_buffer.slice(..);
 
             // Upload offset/scale uniforms.
             // Map (x, y) to (-1, -1) and (x+w, y+h) to (1,  1)
@@ -235,12 +268,12 @@ impl Renderer {
             let scale = glam::vec2(2. / w, -2. / h);
             let translate = glam::vec2(-1. - x * scale[0], 1. - y * scale[1]);
             let transform = shaders::Transform { scale, translate };
-            encase::UniformBuffer::new(&mut *self.staging_belt.write_buffer(
+            encase::UniformBuffer::new(BufferWriter(self.staging_belt.write_buffer(
                 &mut command_encoder,
                 &self.uniform_buffer,
                 0,
                 transform.size(),
-            ))
+            )))
             .write(&transform)?;
 
             let mut render_pass = command_encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -279,8 +312,10 @@ impl Renderer {
                     continue;
                 }
 
-                vertex_dst[..vertex_data.as_bytes().len()].copy_from_slice(vertex_data.as_bytes());
-                vertex_dst = &mut vertex_dst[vertex_data.as_bytes().len()..];
+                vertex_dst
+                    .split_off(..vertex_data.as_bytes().len())
+                    .unwrap()
+                    .copy_from_slice(vertex_data.as_bytes());
 
                 render_pass.set_vertex_buffer(
                     0,
@@ -288,8 +323,10 @@ impl Renderer {
                 );
                 vertex_slice = vertex_slice.slice(vertex_data.as_bytes().len() as u64..);
 
-                index_dst[..index_data.as_bytes().len()].copy_from_slice(index_data.as_bytes());
-                index_dst = &mut index_dst[index_data.as_bytes().len()..];
+                index_dst
+                    .split_off(..index_data.as_bytes().len())
+                    .unwrap()
+                    .copy_from_slice(index_data.as_bytes());
                 render_pass.set_index_buffer(
                     index_slice.slice(..index_data.as_bytes().len() as u64),
                     wgpu::IndexFormat::Uint16,
@@ -377,18 +414,18 @@ impl Renderer {
         // Submit the command buffer for execution.
         let inflight = self.queue.submit([command_buffer]);
 
-        framebuffer.present();
+        self.queue.present(framebuffer);
 
         // Clean up any old textures.
         self.textures.retain(|_, t| t.strong_count() != 0);
 
         self.staging_belt.recall();
 
-        Ok(inflight)
+        Ok(Some(inflight))
     }
 
     /// Initializes all rendering resources.
-    pub fn new(instance: &wgpu::Instance, imgui: &mut imgui::Context) -> Result<Self> {
+    pub fn new(instance: wgpu::Instance, imgui: &mut imgui::Context) -> Result<Self> {
         let runtime = tokio::runtime::Builder::new_current_thread().build()?;
         let adapter = runtime.block_on(instance.request_adapter(&Default::default()))?;
         let (device, queue) = runtime.block_on(adapter.request_device(&Default::default()))?;
@@ -397,6 +434,7 @@ impl Renderer {
         let surface_config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format: wgpu::TextureFormat::Bgra8Unorm,
+            color_space: wgpu::SurfaceColorSpace::Auto,
             width: 0,
             height: 0,
             present_mode: wgpu::PresentMode::AutoVsync,
@@ -511,7 +549,10 @@ impl Renderer {
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: None,
-            bind_group_layouts: &[&uniform_bind_group_layout, &texture_bind_group_layout],
+            bind_group_layouts: &[
+                Some(&uniform_bind_group_layout),
+                Some(&texture_bind_group_layout),
+            ],
             immediate_size: 0,
         });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -521,7 +562,7 @@ impl Renderer {
                 module: &shader_module,
                 entry_point: Some("vertex"),
                 compilation_options: Default::default(),
-                buffers: &[shaders::DrawVert::LAYOUT],
+                buffers: &[Some(shaders::DrawVert::LAYOUT)],
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader_module,
@@ -553,6 +594,7 @@ impl Renderer {
         let result = Renderer {
             frame_id: 0,
 
+            instance,
             device,
             surface_config,
             pipeline,
@@ -622,7 +664,7 @@ impl Renderer {
 
 impl Frame<'_> {
     pub fn render(&mut self, target: &mut Target, draw_data: &DrawData) -> Result<()> {
-        self.inflight = Some(self.renderer._render(target, draw_data)?);
+        self.inflight = self.renderer._render(target, draw_data)?;
         Ok(())
     }
 
@@ -639,13 +681,15 @@ impl Frame<'_> {
 }
 
 impl Target {
-    /// Creates a new render target for the given surface.
-    pub fn new(surface: wgpu::Surface<'static>) -> Self {
+    /// Creates a new render target for the given window.
+    pub fn new(window: Arc<winit::window::Window>) -> Self {
         Self {
-            surface,
+            window,
+            surface: None,
             valid: false,
         }
     }
+
     pub fn invalidate(&mut self) {
         self.valid = false;
     }
@@ -653,15 +697,19 @@ impl Target {
     fn configure(
         &mut self,
         device: &wgpu::Device,
+        instance: &wgpu::Instance,
         config: &wgpu::SurfaceConfiguration,
         width: u32,
         height: u32,
-    ) {
+    ) -> Result<()> {
         if self.valid {
-            return;
+            return Ok(());
         }
 
-        self.surface.configure(
+        if self.surface.is_none() {
+            self.surface = Some(instance.create_surface(self.window.clone())?);
+        }
+        self.surface.as_mut().unwrap().configure(
             device,
             &wgpu::SurfaceConfiguration {
                 width,
@@ -669,6 +717,8 @@ impl Target {
                 ..config.clone()
             },
         );
+
         self.valid = true;
+        Ok(())
     }
 }

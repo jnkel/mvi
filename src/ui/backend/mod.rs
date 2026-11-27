@@ -47,7 +47,7 @@ where
     R: FnMut(&mut Ui, &mut render::Renderer),
 {
     // Initialize wgpu
-    let wgpu = wgpu::Instance::new(&wgpu::InstanceDescriptor::from_env_or_default());
+    let wgpu = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
 
     // Create the application event loop
     let event_loop = EventLoop::with_user_event().build()?;
@@ -107,7 +107,6 @@ impl<
         let window = Arc::new(window);
 
         let instance = self.instance.clone();
-        let surface = self.instance.create_surface(window.clone()).unwrap();
 
         let event_proxy = self.event_proxy.clone();
 
@@ -134,7 +133,6 @@ impl<
                     render_callback(),
                     window,
                     instance,
-                    surface,
                     event_proxy.clone(),
                     event_rx,
                     viewports_supported,
@@ -163,8 +161,7 @@ impl<
             UserEvent::Exit => event_loop.exit(),
             UserEvent::CreateWindow { request, response } => {
                 let window = Arc::new(event_loop.create_window(*request).unwrap());
-                let surface = self.instance.create_surface(window.clone()).unwrap();
-                *response.1.lock().unwrap() = Some(CreateWindowResponse { window, surface });
+                *response.1.lock().unwrap() = Some(CreateWindowResponse { window });
                 response.0.notify_one();
             }
         }
@@ -182,7 +179,6 @@ enum UserEvent {
 #[derive(Debug)]
 struct CreateWindowResponse {
     window: Arc<Window>,
-    surface: wgpu::Surface<'static>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -191,7 +187,6 @@ fn render_thread<E, R>(
     mut render_callback: R,
     window: Arc<Window>,
     instance: wgpu::Instance,
-    surface: wgpu::Surface<'static>,
     event_tx: winit::event_loop::EventLoopProxy<UserEvent>,
     event_rx: mpsc::Receiver<(WindowId, WindowEvent)>,
     viewports_supported: bool,
@@ -248,10 +243,10 @@ fn render_thread<E, R>(
         },
     ]);
 
-    // Create and initialize our renderer with a Vulkan surface.
-    let mut renderer = render::Renderer::new(&instance, &mut imgui).unwrap();
+    // Create and initialize our renderer.
+    let mut renderer = render::Renderer::new(instance, &mut imgui).unwrap();
 
-    let mut target = render::Target::new(surface);
+    let mut target = render::Target::new(window.clone());
 
     let main_viewport = imgui.main_viewport_mut();
     ViewportBackend::initialize_viewport_data(main_viewport);
@@ -291,7 +286,7 @@ fn render_thread<E, R>(
                             response: response.clone(),
                         })
                         .unwrap();
-                    let CreateWindowResponse { window, surface } = response
+                    let CreateWindowResponse { window } = response
                         .0
                         .wait_while(response.1.lock().unwrap(), |w| w.is_none())
                         .unwrap()
@@ -299,7 +294,8 @@ fn render_thread<E, R>(
                         .unwrap();
 
                     viewport.dpi_scale = window.scale_factor().ceil() as f32;
-                    viewport_windows.insert(id, (window.clone(), render::Target::new(surface)));
+                    viewport_windows
+                        .insert(id, (window.clone(), render::Target::new(window.clone())));
                 }
                 ViewportEvent::Destroy(id) => {
                     viewport_windows.remove(&id);
